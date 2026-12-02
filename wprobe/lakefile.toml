@@ -1,0 +1,10 @@
+name = "wprobe"
+version = "0.1.0"
+defaultTargets = ["wprobe"]
+
+[[lean_lib]]
+name = "Wprobe"
+
+[[lean_exe]]
+name = "wprobe"
+root = "Main"
