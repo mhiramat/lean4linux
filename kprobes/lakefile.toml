@@ -1,0 +1,10 @@
+name = "kprobes"
+version = "0.1.0"
+defaultTargets = ["kprobes"]
+
+[[lean_lib]]
+name = "Kprobes"
+
+[[lean_exe]]
+name = "kprobes"
+root = "Main"
