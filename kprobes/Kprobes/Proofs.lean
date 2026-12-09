@@ -200,10 +200,16 @@ def trace_new_bug3_reuse_while_all_disarmed_dangling_int3 : List OptAction :=
   , .unregisterChild .c0
   ]
 
-theorem currentHead_has_new_bug3_dangling_int3 :
-    let st := runOptTrace .currentHead OptSystemState.init
+theorem preFixes_has_new_bug3_dangling_int3 :
+    let st := runOptTrace .preFixes OptSystemState.init
                 trace_new_bug3_reuse_while_all_disarmed_dangling_int3
     st.corruptTextFault = true := by
+  decide
+
+theorem currentHead_fixes_new_bug3_dangling_int3 :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_new_bug3_reuse_while_all_disarmed_dangling_int3
+    st.corruptTextFault = false ∧ st.probe = AggrProbe.unallocated := by
   decide
 
 theorem verifiedFix_fixes_new_bug3_dangling_int3 :

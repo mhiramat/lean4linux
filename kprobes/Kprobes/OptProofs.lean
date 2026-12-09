@@ -329,7 +329,7 @@ private theorem unoptimizeKprobe_prop (v : ModelVersion) (s : OptSystemState) (f
             probe := { (archUnoptimizeOne s).probe with flagOptimized := false } } :=
           hupd _ _ false _ hs1
         cases v with
-        | preFixes | currentHead =>
+        | preFixes =>
           dsimp only
           by_cases hc : (kprobeDisabled { (archUnoptimizeOne s).probe with flagOptimized := false } &&
                          !kprobeGone { (archUnoptimizeOne s).probe with flagOptimized := false }) = true
@@ -344,7 +344,7 @@ private theorem unoptimizeKprobe_prop (v : ModelVersion) (s : OptSystemState) (f
             split
             · exact hkick _ (hupd _ false false (.freeing _) hs1)
             · exact hkick _ (hupd _ _ false (.cooling _) hs1)
-        | verifiedFix =>
+        | currentHead | verifiedFix =>
           dsimp only
           by_cases hc : ((kprobeDisabled { (archUnoptimizeOne s).probe with flagOptimized := false } ||
                           (archUnoptimizeOne s).allDisarmed) &&
@@ -3892,6 +3892,7 @@ theorem registerChild_preserves_wf {s : OptSystemState} (h : OptWellFormed s)
                 · simp [hhashT, hqq] at hhashEq
               rcases hqu with ⟨gU, hqqU⟩
               unfold queueActiveWF at hq; rw [hqqU] at hq
+              dsimp -zeta only
               by_cases hdisOr : (disabled || s.allDisarmed) = true
               · rw [if_true hdisOr]
                 apply peel_let_wf

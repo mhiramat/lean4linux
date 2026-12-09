@@ -208,8 +208,9 @@ def unoptimizeKprobe (v : ModelVersion) (s : OptSystemState) (force : Bool) : Op
         let s2 := { s1 with probe := { s1.probe with flagOptimized := false } }
         let shouldDisarm :=
           match v with
-          | .preFixes | .currentHead => kprobeDisabled s2.probe && !kprobeGone s2.probe
-          | .verifiedFix => (kprobeDisabled s2.probe || s2.allDisarmed) && !kprobeGone s2.probe
+          | .preFixes => kprobeDisabled s2.probe && !kprobeGone s2.probe
+          | .currentHead | .verifiedFix =>
+            (kprobeDisabled s2.probe || s2.allDisarmed) && !kprobeGone s2.probe
         let s3 := if shouldDisarm then archDisarmKprobe s2 else s2
         if kprobeUnused s3.probe then
           kickOptimizer
@@ -363,9 +364,9 @@ def doUnoptimizeGen (v : ModelVersion) (s : OptSystemState) (g : GenId) : OptSys
     let s2 := { s1 with probe := { s1.probe with flagOptimized := false } }
     let shouldDisarm :=
       match v with
-      | .preFixes | .currentHead =>
+      | .preFixes =>
         kprobeDisabled s2.probe && !kprobeGone s2.probe && s2.probe.hashed
-      | .verifiedFix =>
+      | .currentHead | .verifiedFix =>
         (kprobeDisabled s2.probe || s2.allDisarmed) && !kprobeGone s2.probe && s2.probe.hashed
     let s3 := if shouldDisarm then archDisarmKprobe s2 else s2
     if kprobeUnused s3.probe then
@@ -527,9 +528,27 @@ def registerChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId)
             s
           else
             match v with
-            | .preFixes | .currentHead =>
+            | .preFixes =>
               let sEn := { s with probe := { s.probe with flagDisabled := false } }
               optimizeKprobe sEn
+            | .currentHead =>
+              -- Patch 2 (`c4f8e4f15567`): `reuse_unused_kprobe(ap, p)`
+              if disabled || s.allDisarmed then
+                let s1' := archUnoptimizeOne s
+                let s2' := { s1' with probe := { s1'.probe with flagOptimized := false } }
+                let s3' := if !kprobeGone s2'.probe then archDisarmKprobe s2' else s2'
+                kickOptimizer
+                  { s3' with probe := { s3'.probe with queue := .cooling s3'.curGen } }
+              else
+                let sEn := { s with probe := { s.probe with flagDisabled := false } }
+                let sOpt := if !hasPost then optimizeKprobe sEn else sEn
+                if queuedUnopt sOpt.probe then
+                  let s1' := archUnoptimizeOne sOpt
+                  let s2' := { s1' with probe := { s1'.probe with flagOptimized := false } }
+                  kickOptimizer
+                    { s2' with probe := { s2'.probe with queue := .cooling s2'.curGen } }
+                else
+                  sOpt
             | .verifiedFix =>
               if disabled || s.allDisarmed then
                 -- Rescue onto `cooling_list` (keeping `hashed = true` and `flagDisabled = true`)
