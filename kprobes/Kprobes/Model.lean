@@ -239,13 +239,23 @@ def unoptimizeKprobe (v : ModelVersion) (s : OptSystemState) (force : Bool) : Op
         s
     | .optimizing _ =>
       match v with
-      | .preFixes | .currentHead =>
-        -- Current kernel: dequeues directly to `.none` without cooling `optinsn` readers.
+      | .preFixes =>
+        -- Historical kernel: dequeues directly to `.none` without cooling `optinsn` readers.
         { s with
             probe :=
               { s.probe with
                   queue := .none
                   flagOptimized := false } }
+      | .currentHead =>
+        -- Patch 1 (`b860b6a8585f`): `flagOptimized` was set while on `optimizing_list`,
+        -- allowing x86 `setup_detour_execution()` readers into `optinsn`, so move to
+        -- `cooling_list` and kick the optimizer before release.
+        kickOptimizer
+          { s with
+              probe :=
+                { s.probe with
+                    flagOptimized := false
+                    queue := .cooling s.curGen } }
       | .verifiedFix =>
         -- Verified fix: `flagOptimized` was set while on `optimizing_list`, allowing x86
         -- `setup_detour_execution()` readers into `optinsn`, so cool before release.

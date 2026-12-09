@@ -377,8 +377,10 @@ private theorem unoptimizeKprobe_prop (v : ModelVersion) (s : OptSystemState) (f
     | optimizing _ =>
       dsimp only
       cases v with
-      | preFixes | currentHead =>
+      | preFixes =>
         exact hupd s s.probe.hashed false .none hid
+      | currentHead =>
+        exact hkick _ (hupd s s.probe.hashed false (.cooling _) hid)
       | verifiedFix =>
         have hs1 := hupd s s.probe.hashed false s.probe.queue hid
         by_cases hc : ((kprobeDisabled { s.probe with flagOptimized := false } || s.allDisarmed) &&

@@ -143,9 +143,15 @@ def trace_new_bug1_optimizing_dequeue_uaf : List OptAction :=
   , .unregisterChild .c0
   ]
 
-theorem currentHead_has_new_bug1_optimizing_dequeue_uaf :
-    let st := runOptTrace .currentHead OptSystemState.init trace_new_bug1_optimizing_dequeue_uaf
+theorem preFixes_has_new_bug1_optimizing_dequeue_uaf :
+    let st := runOptTrace .preFixes OptSystemState.init trace_new_bug1_optimizing_dequeue_uaf
     st.optinsnUafFault = true := by
+  decide
+
+theorem currentHead_fixes_new_bug1_optimizing_dequeue_uaf :
+    let st := runOptTrace .currentHead OptSystemState.init trace_new_bug1_optimizing_dequeue_uaf
+    st.optinsnUafFault = false ∧ st.probe.allocated = true ∧
+    st.probe.queue = .cooling .g0 := by
   decide
 
 theorem verifiedFix_fixes_new_bug1_optimizing_dequeue_uaf :
