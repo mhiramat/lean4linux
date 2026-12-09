@@ -170,10 +170,16 @@ def trace_new_bug2_enable_during_all_disarmed : List OptAction :=
   , .setAllDisarmed false
   ]
 
-theorem currentHead_has_new_bug2_dead_enabled_probe :
-    let st := runOptTrace .currentHead OptSystemState.init trace_new_bug2_enable_during_all_disarmed
+theorem preFixes_has_new_bug2_dead_enabled_probe :
+    let st := runOptTrace .preFixes OptSystemState.init trace_new_bug2_enable_during_all_disarmed
     st.allDisarmed = false ∧ st.probe.child0 = some { disabled := false, hasPost := false } ∧
     st.probe.flagDisabled = true ∧ st.probe.text = .orig := by
+  decide
+
+theorem currentHead_fixes_new_bug2_enable_during_all_disarmed :
+    let st := runOptTrace .currentHead OptSystemState.init trace_new_bug2_enable_during_all_disarmed
+    st.allDisarmed = false ∧ st.probe.flagDisabled = false ∧
+    st.probe.text = .int3 ∧ st.probe.queue = .optimizing .g0 := by
   decide
 
 theorem verifiedFix_fixes_new_bug2_enable_during_all_disarmed :

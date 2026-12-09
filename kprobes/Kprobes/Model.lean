@@ -640,10 +640,21 @@ def enableChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId) : OptSys
     | some c =>
       let s1 := { s with probe := s.probe.setChild cid (some { c with disabled := false }) }
       match v with
-      | .preFixes | .currentHead =>
+      | .preFixes =>
         if !s1.allDisarmed && kprobeDisabled s1.probe then
           let s2 := { s1 with probe := { s1.probe with flagDisabled := false } }
           armAggrKprobe v s2
+        else
+          s1
+      | .currentHead =>
+        -- Patch 3 (`2b3d6d268c41`): clear `KPROBE_FLAG_DISABLED` even when `allDisarmed`,
+        -- gating only `arm_kprobe(p)` on `!allDisarmed`.
+        if kprobeDisabled s1.probe then
+          let s2 := { s1 with probe := { s1.probe with flagDisabled := false } }
+          if !s2.allDisarmed then
+            armAggrKprobe v s2
+          else
+            s2
         else
           s1
       | .verifiedFix =>
