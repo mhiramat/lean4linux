@@ -388,7 +388,21 @@ def dispatchGeneration (v : ModelVersion) (s : OptSystemState) : OptSystemState 
   else
     let g := s.curGen
     let s1 := doUnoptimizeGen v s g
-    let s2 := s1.setGen g { inFlight := true, ready := false }
+    let s1b :=
+      match v with
+      | .currentHead =>
+        -- v2 Patch 1/4 (`9a7a444a721b`): promote already-unused `cooling_list`
+        -- entries to `freeing_list` before `call_rcu_tasks()` for 1-GP reclaim.
+        if s1.probe.queue == ProbeQueue.cooling g && kprobeUnused s1.probe then
+          { s1 with
+              probe :=
+                { s1.probe with
+                    hashed := false
+                    queue := .freeing g } }
+        else
+          s1
+      | .preFixes | .verifiedFix => s1
+    let s2 := s1b.setGen g { inFlight := true, ready := false }
     let p2 := s2.probe
     let pSnap :=
       if p2.allocated then
@@ -532,13 +546,17 @@ def registerChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId)
               let sEn := { s with probe := { s.probe with flagDisabled := false } }
               optimizeKprobe sEn
             | .currentHead =>
-              -- Patch 2 (`c4f8e4f15567`): `reuse_unused_kprobe(ap, p)`
-              if disabled || s.allDisarmed then
+              -- v2 Patch 2/4 (`e70d330b4527`): `reuse_unused_kprobe(ap, p)`
+              if s.allDisarmed then
                 let s1' := archUnoptimizeOne s
                 let s2' := { s1' with probe := { s1'.probe with flagOptimized := false } }
                 let s3' := if !kprobeGone s2'.probe then archDisarmKprobe s2' else s2'
                 kickOptimizer
                   { s3' with probe := { s3'.probe with queue := .cooling s3'.curGen } }
+              else if disabled then
+                -- Leave `ap` disabled on `unoptimizing_list` so a subsequent
+                -- `enable_kprobe()` (perf/tracefs attach) reuses the jump with 0 IPIs.
+                s
               else
                 let sEn := { s with probe := { s.probe with flagDisabled := false } }
                 let sOpt := if !hasPost then optimizeKprobe sEn else sEn
@@ -831,6 +849,17 @@ def setAllDisarmed (v : ModelVersion) (s : OptSystemState) (disarm : Bool) : Opt
       match s2.sibling with
       | .enabled true => { s2 with sibling := .enabled false }
       | _ => s2
+
+/-- Models `optimized_callback()` -> `opt_pre_handler()` firing condition
+    (`arch/x86/kernel/kprobes/opt.c:176`, `kernel/kprobes.c:432`).
+    In v2 Patch 3/4 (`d764b3a17053`), `opt_pre_handler()` checks
+    `READ_ONCE(kprobes_all_disarmed)` so probes still on `unoptimizing_list`
+    cannot fire while kprobes are globally disarmed. -/
+def optPreHandlerFires (v : ModelVersion) (s : OptSystemState) : Bool :=
+  s.probe.allocated && s.probe.text == .jmp32 && !kprobeDisabled s.probe &&
+    match v with
+    | .preFixes => true
+    | .currentHead | .verifiedFix => !s.allDisarmed
 
 /-- Models a CPU task hitting/executing the probed code region at `addr`. -/
 def cpuExecProbe (s : OptSystemState) : OptSystemState :=

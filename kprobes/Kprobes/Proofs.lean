@@ -212,6 +212,7 @@ theorem preFixes_has_new_bug3_dangling_int3 :
     st.corruptTextFault = true := by
   decide
 
+set_option maxHeartbeats 400000 in
 theorem currentHead_fixes_new_bug3_dangling_int3 :
     let st := runOptTrace .currentHead OptSystemState.init
                 trace_new_bug3_reuse_while_all_disarmed_dangling_int3
@@ -222,6 +223,64 @@ theorem verifiedFix_fixes_new_bug3_dangling_int3 :
     let st := runOptTrace .verifiedFix OptSystemState.init
                 trace_new_bug3_reuse_while_all_disarmed_dangling_int3
     st.corruptTextFault = false ∧ st.probe = AggrProbe.unallocated := by
+  decide
+
+/-- v2 Patch 1/4 (`9a7a444a721b`): an optprobe unregistered while on `optimizing_list`
+    is promoted from `cooling_list` to `freeing_list` on dispatch and reclaimed in
+    a single Tasks RCU grace period (with 0 `optinsnUafFault`). -/
+def trace_v2_optimizing_dequeue_one_gp_reclaim : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .cpuExecProbe
+  , .unregisterChild .c0
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  ]
+
+theorem currentHead_v2_reclaims_unused_cooling_in_one_gp :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v2_optimizing_dequeue_one_gp_reclaim
+    st.optinsnUafFault = false ∧ st.probe = AggrProbe.unallocated := by
+  decide
+
+/-- v2 Patch 2/4 (`e70d330b4527`): registering a disabled child onto an unused
+    `unoptimizing_list` aggregator (perf/tracefs attach pattern) and enabling it
+    reuses `JMP.d32` directly with zero synchronous unoptimization/IPIs. -/
+def trace_v2_disabled_reuse_jump_fastpath : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  , .unregisterChild .c0
+  , .registerChild .c0 true false true
+  , .enableChild .c0
+  ]
+
+theorem currentHead_v2_disabled_reuse_preserves_jump_fastpath :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v2_disabled_reuse_jump_fastpath
+    st.corruptTextFault = false ∧ st.probe.text = .jmp32 ∧
+    st.probe.flagOptimized = true ∧ st.probe.queue = .none := by
+  decide
+
+/-- v2 Patch 3/4 (`d764b3a17053`): `opt_pre_handler()` suppresses handler invocation
+    while `kprobes_all_disarmed` is true even if `enable_kprobe()` clears
+    `KPROBE_FLAG_DISABLED` on a probe still queued on `unoptimizing_list`. -/
+def trace_v2_enable_unopt_while_all_disarmed : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  , .disableChild .c0
+  , .setAllDisarmed true
+  , .enableChild .c0
+  ]
+
+theorem currentHead_v2_opt_pre_handler_suppressed_while_all_disarmed :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v2_enable_unopt_while_all_disarmed
+    st.allDisarmed = true ∧ st.probe.flagDisabled = false ∧
+    optPreHandlerFires .currentHead st = false := by
   decide
 
 -- ============================================================================
