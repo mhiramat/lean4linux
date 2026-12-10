@@ -11,10 +11,12 @@ def allOptActions : List OptAction :=
   [ .registerChild .c0 false false true
   , .registerChild .c0 true false true
   , .registerChild .c0 false true true
+  , .registerChild .c0 true true true
   , .registerChild .c0 false false false
   , .registerChild .c1 false false true
   , .registerChild .c1 true false true
   , .registerChild .c1 false true true
+  , .registerChild .c1 true true true
   , .unregisterChild .c0
   , .unregisterChild .c1
   , .enableChild .c0
@@ -70,8 +72,10 @@ def checkOptViolations (s : OptSystemState) : List String := Id.run do
     if !listEmpty p && !p.flagGone then
       if p.flagDisabled != aggrChildrenDisabled p then
         errs := errs ++ [s!"AGGR_DISABLED_MISMATCH: ap.flagDisabled={p.flagDisabled} childrenAllDisabled={aggrChildrenDisabled p}"]
-    if s.allDisarmed && !queuedUnopt p && p.text != .orig then
+    if s.allDisarmed && (p.text != .orig || queuedUnopt p) then
       errs := errs ++ [s!"ALL_DISARMED_STILL_ARMED: allDisarmed=true but text={reprStr p.text} queue={reprStr p.queue}"]
+    if s.allDisarmed && (optPreHandlerFires s || aggrPreHandlerFires s) then
+      errs := errs ++ [s!"ALL_DISARMED_HANDLER_FIRES: allDisarmed=true but handler fires (text={reprStr p.text})"]
     if kprobeDisabled p && !queuedUnopt p && p.text != .orig then
       errs := errs ++ [s!"DISABLED_STILL_ARMED: kprobeDisabled=true but text={reprStr p.text} queue={reprStr p.queue}"]
   errs

@@ -4864,4 +4864,51 @@ theorem verifiedFix_no_overlap_jmp_with_armed_sibling (acts : List OptAction) :
   · simp only [hall, Bool.not_false, ↓reduceIte] at hp
     rw [hp] at hjmp; simp [AggrProbe.unallocated] at hjmp
 
+/-- Universal safety theorem 6 (Global Disarm Invariant): Whenever `kprobes_all_disarmed`
+    is true, no non-trampoline optprobe remains on `unoptimizing_list`, kernel text is
+    strictly `.orig`, and neither `opt_pre_handler()` nor `aggr_pre_handler()` can fire. -/
+theorem verifiedFix_allDisarmed_never_armed_or_fires (acts : List OptAction) :
+    let st := runOptTrace .verifiedFix OptSystemState.init acts
+    st.allDisarmed = true →
+    st.probe.text = .orig ∧ queuedUnopt st.probe = false ∧
+    optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
+  intro st hdis
+  have hwf : OptWellFormed st := runOptTrace_preserves_wf init_optWellFormed acts
+  have hp := hwf.probeWF
+  unfold ProbeWF at hp
+  by_cases hall : st.probe.allocated = true
+  · simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hp
+    rcases hp with ⟨_, _, _, hrest⟩
+    have htext_and_unopt : st.probe.text = .orig ∧ queuedUnopt st.probe = false := by
+      by_cases hg : st.probe.flagGone = true
+      · simp only [hg, ↓reduceIte] at hrest
+        rcases hrest with ⟨_, htxt, _, _, _, hqg⟩
+        refine ⟨htxt, ?_⟩
+        rcases hqg with ⟨hqn, _⟩ | ⟨g, hqf, _, _⟩
+        · simp [hqn]
+        · simp [hqf]
+      · have hgF := Bool.eq_false_iff.mpr hg
+        simp only [hgF, Bool.false_eq_true, ↓reduceIte] at hrest
+        rcases hrest with ⟨_, _, hq⟩
+        unfold queueActiveWF at hq
+        cases hqq : st.probe.queue <;> rw [hqq] at hq
+        · by_cases hfo : st.probe.flagOptimized = true
+          · simp only [hfo, ↓reduceIte] at hq
+            rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.1)
+          · have hfoF := Bool.eq_false_iff.mpr hfo
+            simp only [hfoF, Bool.false_eq_true, ↓reduceIte, hdis, Bool.or_true] at hq
+            exact ⟨hq.2, by simp [hqq]⟩
+        · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.2.1)
+        · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.1)
+        · simp only [hdis, Bool.or_true] at hq
+          exact ⟨hq.2.2.2.1, by simp [hqq]⟩
+        · exact ⟨hq.2.2.2.2.1, by simp [hqq]⟩
+    rcases htext_and_unopt with ⟨htxt, hun⟩
+    refine ⟨htxt, hun, ?_, ?_⟩
+    · simp [optPreHandlerFires, htxt]
+    · simp [aggrPreHandlerFires, htxt]
+  · have hallF := Bool.eq_false_iff.mpr hall
+    simp only [hallF, Bool.not_false, ↓reduceIte] at hp
+    simp [hp, AggrProbe.unallocated, optPreHandlerFires, aggrPreHandlerFires]
+
 end Kprobes

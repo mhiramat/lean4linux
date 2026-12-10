@@ -263,10 +263,12 @@ theorem currentHead_v2_disabled_reuse_preserves_jump_fastpath :
     st.probe.flagOptimized = true ∧ st.probe.queue = .none := by
   decide
 
-/-- v2 Patch 3/4 (`d764b3a17053`): `opt_pre_handler()` suppresses handler invocation
-    while `kprobes_all_disarmed` is true even if `enable_kprobe()` clears
-    `KPROBE_FLAG_DISABLED` on a probe still queued on `unoptimizing_list`. -/
-def trace_v2_enable_unopt_while_all_disarmed : List OptAction :=
+/-- v4 Patch 3/5 (`8c423b8eadd1`): `disarm_all_kprobes()` synchronously flushes
+    `cur->unoptimizing_list` via `flush_unoptimizing_kprobes()` before releasing
+    `kprobe_mutex`, so calling `enable_kprobe()` while `kprobes_all_disarmed` is
+    true leaves `text = .orig` (neither `JMP.d32` nor `INT3`) and neither
+    `opt_pre_handler()` nor `aggr_pre_handler()` can fire. -/
+def trace_v4_enable_unopt_while_all_disarmed : List OptAction :=
   [ .registerChild .c0 false false true
   , .optimizerStep
   , .rcuTasksComplete .g0
@@ -276,11 +278,60 @@ def trace_v2_enable_unopt_while_all_disarmed : List OptAction :=
   , .enableChild .c0
   ]
 
-theorem currentHead_v2_opt_pre_handler_suppressed_while_all_disarmed :
+theorem currentHead_v4_enable_unopt_while_all_disarmed_safe :
     let st := runOptTrace .currentHead OptSystemState.init
-                trace_v2_enable_unopt_while_all_disarmed
+                trace_v4_enable_unopt_while_all_disarmed
     st.allDisarmed = true ∧ st.probe.flagDisabled = false ∧
-    optPreHandlerFires .currentHead st = false := by
+    st.probe.text = .orig ∧ queuedUnopt st.probe = false ∧
+    optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
+  decide
+
+/-- v4 Patch 3/5 (`8c423b8eadd1`): the same `unoptimizing_list` flush also closes
+    the `register_aggr_kprobe()` race where a disabled non-unused aggregator is
+    still on `unoptimizing_list` and a new enabled child `c1` is registered at the
+    same address while `kprobes_all_disarmed` is true. -/
+def trace_v4_register_aggr_unopt_while_all_disarmed : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  , .disableChild .c0
+  , .setAllDisarmed true
+  , .registerChild .c1 false false true
+  ]
+
+theorem preFixes_has_register_aggr_unopt_while_all_disarmed_fire :
+    let st := runOptTrace .preFixes OptSystemState.init
+                trace_v4_register_aggr_unopt_while_all_disarmed
+    st.allDisarmed = true ∧ st.probe.text = .jmp32 ∧
+    optPreHandlerFires st = true := by
+  decide
+
+theorem currentHead_v4_register_aggr_unopt_while_all_disarmed_safe :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v4_register_aggr_unopt_while_all_disarmed
+    st.allDisarmed = true ∧ st.probe.flagDisabled = false ∧
+    st.probe.text = .orig ∧ queuedUnopt st.probe = false ∧
+    optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
+  decide
+
+/-- v3/v4 Patch 2/5 (`6fce66c65ac5`): reusing an unused `unoptimizing_list`
+    aggregator with a disabled probe that has `post_handler` forcibly unoptimizes
+    and disarms it onto `cooling_list` instead of leaving a live jump behind. -/
+def trace_v4_disabled_post_handler_reuse : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  , .unregisterChild .c0
+  , .registerChild .c0 true true true
+  ]
+
+theorem currentHead_v4_disabled_post_handler_reuse_disarms :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v4_disabled_post_handler_reuse
+    st.corruptTextFault = false ∧ st.probe.flagDisabled = true ∧
+    st.probe.text = .orig ∧ st.probe.queue = .cooling .g1 := by
   decide
 
 -- ============================================================================
