@@ -2403,6 +2403,44 @@ private structure PostDisarm (s : OptSystemState) (sib' : SiblingState) (x : Opt
   sb : x.sibling = s.sibling
   pw : ProbeWF s.allowOptimization true s.curGen s.gen0 s.gen1 sib' x.probe
 
+theorem synchronizeRcuTasks_preserves_wf {s : OptSystemState} (h : OptWellFormed s) :
+    OptWellFormed (synchronizeRcuTasks s) := by
+  unfold synchronizeRcuTasks
+  by_cases hall : s.probe.allocated = true
+  · simp only [hall, ↓reduceIte]
+    apply wf_update_probe h
+    have hp := h.probeWF
+    unfold ProbeWF at hp ⊢
+    dsimp only
+    simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hp ⊢
+    rcases hp with ⟨hh, _, _, hrest⟩
+    refine ⟨hh, readerValidProp_clear _ _, readerValidProp_clear _ _, ?_⟩
+    by_cases hg : s.probe.flagGone = true
+    · simp only [hg, ↓reduceIte] at hrest ⊢
+      rcases hrest with ⟨hfo, htxt, hpost, _, _, hqg⟩
+      exact ⟨hfo, htxt, hpost, trivial, trivial, hqg⟩
+    · have hgF := Bool.eq_false_iff.mpr hg
+      simp only [hgF, Bool.false_eq_true, ↓reduceIte] at hrest ⊢
+      rcases hrest with ⟨hpe, hcd, hq⟩
+      refine ⟨hpe, hcd, ?_⟩
+      unfold queueActiveWF at hq ⊢
+      dsimp only
+      cases hqq : s.probe.queue <;> rw [hqq] at hq
+      · by_cases hfo : s.probe.flagOptimized = true
+        · simpa [hfo] using hq
+        · have hfoF := Bool.eq_false_iff.mpr hfo
+          simp only [hfoF, Bool.false_eq_true, ↓reduceIte] at hq ⊢
+          exact ⟨trivial, hq.2⟩
+      · rcases hq with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, _⟩
+        exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, ⟨fun _ _ => Or.inl rfl, fun _ => rfl⟩⟩
+      · exact hq
+      · rcases hq with ⟨h1, h2, h3, h4, _⟩
+        exact ⟨h1, h2, h3, h4, ⟨fun _ _ => Or.inl rfl, fun _ => rfl⟩⟩
+      · rcases hq with ⟨h1, h2, h3, h4, h5, _⟩
+        exact ⟨h1, h2, h3, h4, h5, ⟨fun _ _ => Or.inl rfl, fun _ => rfl⟩⟩
+  · have hallF := Bool.eq_false_iff.mpr hall
+    simp only [hallF, Bool.false_eq_true, ↓reduceIte]; exact h
+
 theorem setAllDisarmed_preserves_wf {s : OptSystemState} (h : OptWellFormed s) (disarm : Bool) :
     OptWellFormed (setAllDisarmed .verifiedFix s disarm) := by
   unfold setAllDisarmed
@@ -2744,10 +2782,28 @@ theorem setAllDisarmed_preserves_wf {s : OptSystemState} (h : OptWellFormed s) (
       let sib' : SiblingState := match s.sibling with | .enabled true => .enabled false | x => x
       have hfin : ∀ (x : OptSystemState),
           PostDisarm s sib' x →
-          OptWellFormed (match x.sibling with
-                         | .enabled true => { x with sibling := .enabled false }
-                         | _ => x) := by
-        rintro x ⟨hf1, hf2, hf3, hxao, hxad, hxcg, hxg0, hxg1, hxsib, hpx⟩
+          OptWellFormed (match (synchronizeRcuTasks x).sibling with
+                         | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+                         | _ => synchronizeRcuTasks x) := by
+        rintro x hx
+        have hxsib_sync : (synchronizeRcuTasks x).sibling = x.sibling := by
+          unfold synchronizeRcuTasks; split <;> rfl
+        have hcomm :
+            (match (synchronizeRcuTasks x).sibling with
+             | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+             | _ => synchronizeRcuTasks x) =
+            synchronizeRcuTasks (match x.sibling with
+                                 | .enabled true => { x with sibling := .enabled false }
+                                 | _ => x) := by
+          rw [hxsib_sync]
+          cases x with | mk ao ad cg g0 g1 ot pr sib f1 f2 f3 =>
+          cases sib with
+          | enabled b =>
+            cases b <;> (cases hpa : pr.allocated <;> simp [synchronizeRcuTasks, hpa])
+          | unregistered | disabled | cooling _ => rfl
+        rw [hcomm]
+        apply synchronizeRcuTasks_preserves_wf
+        rcases hx with ⟨hf1, hf2, hf3, hxao, hxad, hxcg, hxg0, hxg1, hxsib, hpx⟩
         rw [hxsib]
         cases hsib : s.sibling with
         | enabled b =>
@@ -4864,51 +4920,636 @@ theorem verifiedFix_no_overlap_jmp_with_armed_sibling (acts : List OptAction) :
   · simp only [hall, Bool.not_false, ↓reduceIte] at hp
     rw [hp] at hjmp; simp [AggrProbe.unallocated] at hjmp
 
+/-- Secondary inductive invariant paired with `OptWellFormed`:
+    because `disarm_all_kprobes()` runs `synchronize_rcu_tasks()` before releasing
+    `kprobe_mutex`, no task remains preempted inside `op->optinsn.insn` /
+    `optimized_callback()` while `kprobes_all_disarmed` is true. -/
+def AllDisarmedDrained (s : OptSystemState) : Prop :=
+  s.allDisarmed = true → s.probe.optinsnReaders = .clear
+
+theorem init_allDisarmedDrained : AllDisarmedDrained OptSystemState.init := by
+  intro h; simp [OptSystemState.init] at h
+
+private theorem wf_allDisarmed_text_orig_and_not_unopt {s : OptSystemState} (h : OptWellFormed s)
+    (hdis : s.allDisarmed = true) :
+    s.probe.text = .orig ∧ queuedUnopt s.probe = false := by
+  have hp := h.probeWF
+  unfold ProbeWF at hp
+  by_cases hall : s.probe.allocated = true
+  · simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hp
+    rcases hp with ⟨_, _, _, hrest⟩
+    by_cases hg : s.probe.flagGone = true
+    · simp only [hg, ↓reduceIte] at hrest
+      rcases hrest with ⟨_, htxt, _, _, _, hqg⟩
+      refine ⟨htxt, ?_⟩
+      rcases hqg with ⟨hqn, _⟩ | ⟨g, hqf, _, _⟩
+      · simp [hqn]
+      · simp [hqf]
+    · have hgF := Bool.eq_false_iff.mpr hg
+      simp only [hgF, Bool.false_eq_true, ↓reduceIte] at hrest
+      rcases hrest with ⟨_, _, hq⟩
+      unfold queueActiveWF at hq
+      cases hqq : s.probe.queue <;> rw [hqq] at hq
+      · by_cases hfo : s.probe.flagOptimized = true
+        · simp only [hfo, ↓reduceIte] at hq
+          rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.1)
+        · have hfoF := Bool.eq_false_iff.mpr hfo
+          simp only [hfoF, Bool.false_eq_true, ↓reduceIte, hdis, Bool.or_true] at hq
+          exact ⟨hq.2, by simp [hqq]⟩
+      · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.2.1)
+      · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.1)
+      · simp only [hdis, Bool.or_true] at hq
+        exact ⟨hq.2.2.2.1, by simp [hqq]⟩
+      · exact ⟨hq.2.2.2.2.1, by simp [hqq]⟩
+  · have hallF := Bool.eq_false_iff.mpr hall
+    simp only [hallF, Bool.not_false, ↓reduceIte] at hp
+    simp [hp, AggrProbe.unallocated]
+
+@[simp] private theorem unoptimizeKprobe_optinsnReaders_local (v : ModelVersion) (s : OptSystemState)
+    (force : Bool) :
+    (unoptimizeKprobe v s force).probe.optinsnReaders = s.probe.optinsnReaders := by
+  apply unoptimizeKprobe_prop v s force
+    (fun x => x.probe.optinsnReaders = s.probe.optinsnReaders) rfl
+  · intro x hx; simp [hx]
+  · intro x hx; unfold archDisarmKprobe; split <;> exact hx
+  · intro x hx; exact hx
+  · intro x _ _ _ hx; exact hx
+
+private theorem armAggrKprobe_optinsnReaders (v : ModelVersion) (s : OptSystemState) :
+    (armAggrKprobe v s).probe.optinsnReaders = s.probe.optinsnReaders := by
+  unfold armAggrKprobe archArmKprobe
+  cases v <;> dsimp only <;>
+    repeat (first | rfl | simp only [optimizeKprobe_optinsnReaders, unoptimizeKprobe_optinsnReaders_local] | split)
+
+private theorem disarmAggrKprobe_optinsnReaders (v : ModelVersion) (s : OptSystemState) :
+    (disarmAggrKprobe v s).probe.optinsnReaders = s.probe.optinsnReaders := by
+  unfold disarmAggrKprobe archDisarmKprobe
+  repeat (first | rfl | simp only [unoptimizeKprobe_optinsnReaders_local] | split)
+
+private theorem doUnoptimizeGen_drained (v : ModelVersion) (s : OptSystemState) (g : GenId)
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (doUnoptimizeGen v s g) := by
+  unfold doUnoptimizeGen
+  split
+  · have h_all : ∀ x, AllDisarmedDrained x → AllDisarmedDrained (archDisarmKprobe x) := by
+      intro x hx; unfold archDisarmKprobe; split <;> exact hx
+    have h_s2 : AllDisarmedDrained
+        { archUnoptimizeOne s with probe := { (archUnoptimizeOne s).probe with flagOptimized := false } } :=
+      hd
+    have h_fin : ∀ x, AllDisarmedDrained x →
+        AllDisarmedDrained (if kprobeUnused x.probe then
+            { x with probe := { x.probe with hashed := false, queue := .freeing g } }
+          else { x with probe := { x.probe with queue := .cooling g } }) := by
+      intro x hx; split <;> exact hx
+    apply h_fin
+    dsimp only
+    cases v <;> (dsimp only; split)
+    · exact h_all _ h_s2
+    · exact h_s2
+    · exact h_all _ h_s2
+    · exact h_s2
+    · exact h_all _ h_s2
+    · exact h_s2
+  · exact hd
+
+private theorem finalizeGeneration_drained (v : ModelVersion) (s : OptSystemState) (g : GenId)
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (finalizeGeneration v s g) := by
+  have h1 : AllDisarmedDrained (
+      if !s.allDisarmed && s.allowOptimization && s.probe.queue == .optimizing g then
+        archOptimizeOne s
+      else s) := by
+    split
+    · intro had; unfold archOptimizeOne at had; exact hd had
+    · exact hd
+  have h2 : ∀ x, AllDisarmedDrained x →
+      AllDisarmedDrained (
+        if x.probe.queue == .freeing g then
+          if kprobeUnused x.probe then freeAggrKprobe x
+          else { x with probe := { x.probe with queue := .none } }
+        else x) := by
+    intro x hx
+    split
+    · split
+      · intro _; rfl
+      · intro had; exact hx had
+    · exact hx
+  have h3 : ∀ x, AllDisarmedDrained x →
+      AllDisarmedDrained (
+        if x.sibling == .cooling g then
+          let sSib := { x with sibling := .disabled }
+          match v with
+          | .preFixes => sSib
+          | .currentHead | .verifiedFix =>
+            if getOptimizedKprobeForSibling sSib then optimizeKprobe sSib else sSib
+        else x) := by
+    intro x hx
+    split
+    · cases v with
+      | preFixes => intro had; exact hx had
+      | currentHead | verifiedFix =>
+        dsimp only; split
+        · intro had; simp only [optimizeKprobe_allDisarmed] at had
+          rw [optimizeKprobe_optinsnReaders]; exact hx had
+        · intro had; exact hx had
+    · exact hx
+  have h4 : ∀ x, AllDisarmedDrained x →
+      AllDisarmedDrained (
+        if x.probe.queue == .cooling g then
+          if kprobeUnused x.probe then
+            kickOptimizer { x with probe := { x.probe with hashed := false, queue := .freeing x.curGen } }
+          else
+            let sClr := { x with probe := { x.probe with queue := .none } }
+            if !kprobeDisabled sClr.probe then optimizeKprobe sClr else sClr
+        else x) := by
+    intro x hx
+    split
+    · split
+      · intro had; simp only [kickOptimizer_allDisarmed] at had
+        simp only [kickOptimizer_probe]; exact hx had
+      · dsimp only; split
+        · intro had; simp only [optimizeKprobe_allDisarmed] at had
+          rw [optimizeKprobe_optinsnReaders]; exact hx had
+        · intro had; exact hx had
+    · exact hx
+  have hset : ∀ x, AllDisarmedDrained x →
+      AllDisarmedDrained (x.setGen g { inFlight := false, ready := false }) := by
+    intro x hx had
+    cases g <;> exact hx had
+  exact hset _ (h4 _ (h3 _ (h2 _ h1)))
+
+private theorem dispatchGeneration_drained (v : ModelVersion) (s : OptSystemState)
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (dispatchGeneration v s).1 := by
+  unfold dispatchGeneration
+  split
+  · exact hd
+  · have hs1 := doUnoptimizeGen_drained v s s.curGen hd
+    have hsnap : ∀ x (g : GenId), AllDisarmedDrained x →
+        AllDisarmedDrained (
+          let s2 := x.setGen g { inFlight := true, ready := false }
+          let p2 := s2.probe
+          let pSnap := if p2.allocated then
+              { p2 with tailReaders := snapshotReader p2.tailReaders g,
+                        optinsnReaders := snapshotReader p2.optinsnReaders g }
+            else p2
+          { s2 with curGen := g.next, probe := pSnap }) := by
+      intro x g hx had
+      have had0 : x.allDisarmed = true := by
+        cases g <;> exact had
+      have hr := hx had0
+      cases g <;> dsimp only [OptSystemState.setGen]
+      · split
+        · simp [snapshotReader, hr]
+        · exact hr
+      · split
+        · simp [snapshotReader, hr]
+        · exact hr
+    apply hsnap _ s.curGen
+    cases v with
+    | preFixes | verifiedFix => exact hs1
+    | currentHead =>
+      dsimp only; split <;> exact hs1
+
+private theorem optimizeKprobe_drained {s : OptSystemState} (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (optimizeKprobe s) := by
+  intro had; simp only [optimizeKprobe_allDisarmed] at had
+  rw [optimizeKprobe_optinsnReaders]; exact hd had
+
+private theorem unoptimizeKprobe_drained {v : ModelVersion} {s : OptSystemState} {force : Bool}
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (unoptimizeKprobe v s force) := by
+  intro had; simp only [unoptimizeKprobe_allDisarmed] at had
+  rw [unoptimizeKprobe_optinsnReaders_local]; exact hd had
+
+private theorem armAggrKprobe_drained {v : ModelVersion} {s : OptSystemState}
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (armAggrKprobe v s) := by
+  intro had; simp only [armAggrKprobe_allDisarmed] at had
+  rw [armAggrKprobe_optinsnReaders]; exact hd had
+
+private theorem disarmAggrKprobe_drained {v : ModelVersion} {s : OptSystemState}
+    (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (disarmAggrKprobe v s) := by
+  intro had; simp only [disarmAggrKprobe_allDisarmed] at had
+  rw [disarmAggrKprobe_optinsnReaders]; exact hd had
+
+private theorem kickOptimizer_drained {s : OptSystemState} (hd : AllDisarmedDrained s) :
+    AllDisarmedDrained (kickOptimizer s) := by
+  intro had; simp only [kickOptimizer_allDisarmed] at had
+  simp only [kickOptimizer_probe]; exact hd had
+
+private theorem disableChild_drained {s : OptSystemState} (hd : AllDisarmedDrained s)
+    (cid : ChildId) :
+    AllDisarmedDrained (disableChild .verifiedFix s cid) := by
+  unfold disableChild
+  split
+  · exact hd
+  · cases s.probe.getChild cid with
+    | none => exact hd
+    | some c =>
+      dsimp only; split
+      · exact hd
+      · have h1 : AllDisarmedDrained { s with probe := s.probe.setChild cid (some { c with disabled := true }) } := by
+          intro had; cases cid <;> exact hd had
+        split
+        · have h2 : AllDisarmedDrained (
+              let s1 := { s with probe := s.probe.setChild cid (some { c with disabled := true }) }
+              if !s1.allDisarmed && !kprobeDisabled s1.probe then
+                disarmAggrKprobe .verifiedFix s1
+              else s1) := by
+            dsimp only; split
+            · exact disarmAggrKprobe_drained h1
+            · exact h1
+          exact h2
+        · exact h1
+
+private theorem registerChild_drained {s : OptSystemState} (hd : AllDisarmedDrained s)
+    (cid : ChildId) (dis post canOpt : Bool) :
+    AllDisarmedDrained (registerChild .verifiedFix s cid dis post canOpt) := by
+  unfold registerChild
+  by_cases hre : (s.probe.getChild cid).isSome = true
+  · rw [if_pos hre]; exact hd
+  · rw [if_neg hre]
+    by_cases hna : (!s.probe.allocated) = true
+    · rw [if_pos hna]
+      have hbase : AllDisarmedDrained { s with probe := { AggrProbe.unallocated with
+          allocated := true, hashed := true, optReady := canOpt, flagDisabled := dis,
+          flagOptimized := false, flagGone := false, hasPost := post, queue := .none,
+          text := if !s.allDisarmed && !dis then .int3 else .orig,
+          tailReaders := .active, optinsnReaders := .clear }.setChild cid (some { disabled := dis, hasPost := post }) } := by
+        intro _; cases cid <;> rfl
+      cases canOpt
+      · simp only [Bool.false_eq_true, ↓reduceIte]; exact hbase
+      · simp only [↓reduceIte]; exact optimizeKprobe_drained hbase
+    · rw [if_neg hna]
+      by_cases hnh : (!s.probe.hashed) = true
+      · rw [if_pos hnh]; exact hd
+      · rw [if_neg hnh]
+        by_cases hinv : (kprobeUnused s.probe && !queuedCooling s.probe && !kprobeOptready s.probe) = true
+        · rw [if_pos hinv]; exact hd
+        · rw [if_neg hinv]
+          have hrPres : ∀ x, AllDisarmedDrained x →
+              AllDisarmedDrained (
+                let s2 := if kprobeGone x.probe then
+                  { x with probe := { x.probe with
+                      optReady := canOpt
+                      flagGone := false
+                      flagDisabled := true
+                      flagOptimized := false
+                      hasPost := false
+                      text := .orig
+                      child0 := if cid == .c0 then none else none
+                      child1 := if cid == .c1 then none else none } }
+                else x
+                let s3 := if post && !s2.probe.hasPost then
+                  { s2 with probe := { s2.probe with hasPost := true } } else s2
+                let s4 := if post && !kprobeUnused s3.probe then
+                  unoptimizeKprobe .verifiedFix s3 true else s3
+                let s5 := { s4 with probe := s4.probe.setChild cid (some { disabled := dis, hasPost := post }) }
+                if kprobeDisabled s5.probe && !dis then
+                  let s6 := { s5 with probe := { s5.probe with flagDisabled := false } }
+                  if !s6.allDisarmed then armAggrKprobe .verifiedFix s6 else s6
+                else s5) := by
+            intro x hx
+            have h2 : AllDisarmedDrained (if kprobeGone x.probe then
+                  { x with probe := { x.probe with
+                      optReady := canOpt
+                      flagGone := false
+                      flagDisabled := true
+                      flagOptimized := false
+                      hasPost := false
+                      text := .orig
+                      child0 := if cid == .c0 then none else none
+                      child1 := if cid == .c1 then none else none } }
+                else x) := by split <;> exact hx
+            have h3 : ∀ y, AllDisarmedDrained y →
+                AllDisarmedDrained (if post && !y.probe.hasPost then
+                  { y with probe := { y.probe with hasPost := true } } else y) := by
+              intro y hy; split <;> exact hy
+            have h4 : ∀ y, AllDisarmedDrained y →
+                AllDisarmedDrained (if post && !kprobeUnused y.probe then
+                  unoptimizeKprobe .verifiedFix y true else y) := by
+              intro y hy; split
+              · exact unoptimizeKprobe_drained hy
+              · exact hy
+            have h5 : ∀ y, AllDisarmedDrained y →
+                AllDisarmedDrained { y with probe := y.probe.setChild cid (some { disabled := dis, hasPost := post }) } := by
+              intro y hy had; cases cid <;> exact hy had
+            have h6 : ∀ y, AllDisarmedDrained y →
+                AllDisarmedDrained (
+                  if kprobeDisabled y.probe && !dis then
+                    let s6 := { y with probe := { y.probe with flagDisabled := false } }
+                    if !s6.allDisarmed then armAggrKprobe .verifiedFix s6 else s6
+                  else y) := by
+              intro y hy; split
+              · dsimp only; split
+                · exact armAggrKprobe_drained hy
+                · exact hy
+              · exact hy
+            exact h6 _ (h5 _ (h4 _ (h3 _ h2)))
+          apply hrPres
+          by_cases hun : kprobeUnused s.probe = true
+          · rw [if_pos hun]
+            by_cases hcool : queuedCooling s.probe = true
+            · rw [if_pos hcool]; exact hd
+            · rw [if_neg hcool]
+              dsimp only
+              by_cases hda : (dis || s.allDisarmed) = true
+              · rw [if_pos hda]
+                apply kickOptimizer_drained
+                have h3 : AllDisarmedDrained (
+                    let s1' := archUnoptimizeOne s
+                    let s2' := { s1' with probe := { s1'.probe with flagOptimized := false } }
+                    if !kprobeGone s2'.probe then archDisarmKprobe s2' else s2') := by
+                  dsimp only; split
+                  · unfold archDisarmKprobe; split <;> exact hd
+                  · exact hd
+                exact h3
+              · rw [if_neg hda]
+                have hOpt : AllDisarmedDrained (optimizeKprobe { s with probe := { s.probe with flagDisabled := false } }) :=
+                  optimizeKprobe_drained hd
+                by_cases hqu : queuedUnopt (optimizeKprobe { s with probe := { s.probe with flagDisabled := false } }).probe = true
+                · rw [if_pos hqu]; exact unoptimizeKprobe_drained hOpt
+                · rw [if_neg hqu]; exact hOpt
+          · rw [if_neg hun]; exact hd
+
+theorem optStep_preserves_allDisarmedDrained {s : OptSystemState} (h : OptWellFormed s)
+    (hd : AllDisarmedDrained s) (a : OptAction) :
+    AllDisarmedDrained (optStep .verifiedFix s a) := by
+  cases a with
+  | registerChild cid dis post canOpt =>
+    dsimp only [optStep]; exact registerChild_drained hd cid dis post canOpt
+  | unregisterChild cid =>
+    dsimp only [optStep]; unfold unregisterChild
+    have hdisChild := disableChild_drained hd cid
+    by_cases hguard : (!s.probe.allocated || !s.probe.hashed) = true
+    · simp only [hguard, ↓reduceIte]; exact hd
+    · simp only [hguard, ↓reduceIte]
+      cases s.probe.getChild cid with
+      | none => exact hd
+      | some c =>
+        dsimp only
+        by_cases hfree : (listSingular (disableChild .verifiedFix s cid).probe &&
+                          kprobeDisarmed (disableChild .verifiedFix s cid).probe) = true
+        · simp only [hfree, ↓reduceIte]; intro _; rfl
+        · simp only [hfree, ↓reduceIte]
+          have hs2 : AllDisarmedDrained { disableChild .verifiedFix s cid with
+              probe := { (disableChild .verifiedFix s cid).probe.setChild cid none with
+                hasPost := if c.hasPost && !(disableChild .verifiedFix s cid).probe.flagGone &&
+                              !otherChildHasPost (disableChild .verifiedFix s cid).probe cid then
+                             false else (disableChild .verifiedFix s cid).probe.hasPost } } := by
+            intro had; cases cid <;> exact hdisChild had
+          by_cases hopt : (!kprobeDisabled ({ disableChild .verifiedFix s cid with
+              probe := { (disableChild .verifiedFix s cid).probe.setChild cid none with
+                hasPost := if c.hasPost && !(disableChild .verifiedFix s cid).probe.flagGone &&
+                              !otherChildHasPost (disableChild .verifiedFix s cid).probe cid then
+                             false else (disableChild .verifiedFix s cid).probe.hasPost } }).probe &&
+              !(disableChild .verifiedFix s cid).allDisarmed) = true
+          · simp only [hopt, ↓reduceIte]; exact optimizeKprobe_drained hs2
+          · simp only [hopt, ↓reduceIte]; exact hs2
+  | enableChild cid =>
+    dsimp only [optStep]; unfold enableChild
+    by_cases hguard : (!s.probe.allocated || !s.probe.hashed || s.probe.flagGone) = true
+    · rw [if_pos hguard]; exact hd
+    · rw [if_neg hguard]
+      cases s.probe.getChild cid with
+      | none => exact hd
+      | some c =>
+        dsimp only
+        have h1 : AllDisarmedDrained { s with probe := s.probe.setChild cid (some { c with disabled := false }) } := by
+          intro had; cases cid <;> exact hd had
+        by_cases hkd : kprobeDisabled ({ s with probe := s.probe.setChild cid (some { c with disabled := false }) }).probe = true
+        · rw [if_pos hkd]
+          have h2 : AllDisarmedDrained (
+              let s1 := { s with probe := s.probe.setChild cid (some { c with disabled := false }) }
+              if s1.allDisarmed && queuedUnopt s1.probe then
+                unoptimizeKprobe .verifiedFix s1 true
+              else s1) := by
+            dsimp only
+            by_cases hu : (s.allDisarmed && queuedUnopt ({ s with probe := s.probe.setChild cid (some { c with disabled := false }) }).probe) = true
+            · rw [if_pos hu]; exact unoptimizeKprobe_drained h1
+            · rw [if_neg hu]; exact h1
+          by_cases ha : (!(if s.allDisarmed && queuedUnopt ({ s with probe := s.probe.setChild cid (some { c with disabled := false }) }).probe then
+                unoptimizeKprobe .verifiedFix { s with probe := s.probe.setChild cid (some { c with disabled := false }) } true
+              else { s with probe := s.probe.setChild cid (some { c with disabled := false }) }).allDisarmed) = true
+          · rw [if_pos ha]; exact armAggrKprobe_drained h2
+          · rw [if_neg ha]; exact h2
+        · rw [if_neg hkd]; exact h1
+  | disableChild cid =>
+    dsimp only [optStep]; exact disableChild_drained hd cid
+  | registerSibling dis =>
+    dsimp only [optStep]; unfold registerSibling
+    split
+    · exact hd
+    · split
+      · exact hd
+      · split
+        · exact hd
+        · have h1 : AllDisarmedDrained (if getOptimizedKprobeForSibling s then unoptimizeKprobe .verifiedFix s true else s) := by
+            split
+            · exact unoptimizeKprobe_drained hd
+            · exact hd
+          exact h1
+  | enableSibling =>
+    dsimp only [optStep]; unfold enableSibling
+    cases s.sibling with
+    | unregistered | enabled _ => exact hd
+    | disabled | cooling _ =>
+      dsimp only; split
+      · exact hd
+      · have h1 : AllDisarmedDrained (if getOptimizedKprobeForSibling s then unoptimizeKprobe .verifiedFix s true else s) := by
+          split
+          · exact unoptimizeKprobe_drained hd
+          · exact hd
+        exact h1
+  | disableSibling wasOpt =>
+    dsimp only [optStep]; unfold disableSibling
+    cases s.sibling with
+    | unregistered | disabled | cooling _ => exact hd
+    | enabled b =>
+      dsimp only; split
+      · exact kickOptimizer_drained hd
+      · split
+        · exact optimizeKprobe_drained hd
+        · exact hd
+  | unregisterSibling =>
+    dsimp only [optStep]; unfold unregisterSibling
+    cases s.sibling with
+    | unregistered | cooling _ => exact hd
+    | disabled | enabled _ =>
+      dsimp only; split
+      · exact optimizeKprobe_drained hd
+      · exact hd
+  | setAllowOptimization allow =>
+    dsimp only [optStep]; unfold setAllowOptimization
+    cases allow with
+    | true =>
+      simp only [↓reduceIte]
+      cases ha : s.allowOptimization
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hact : (s.probe.allocated && s.probe.hashed && !kprobeDisabled s.probe)
+        · simp only [Bool.false_eq_true, ↓reduceIte]; exact hd
+        · simp only [↓reduceIte]; exact optimizeKprobe_drained (s := { s with allowOptimization := true }) hd
+      · simp only [↓reduceIte]; exact hd
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      cases ha : s.allowOptimization
+      · simp only [Bool.not_false, ↓reduceIte]; exact hd
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        cases hact : (s.probe.allocated && s.probe.hashed && !kprobeDisabled s.probe)
+        · simp only [Bool.false_eq_true, ↓reduceIte]; exact hd
+        · simp only [↓reduceIte]; exact unoptimizeKprobe_drained (s := { s with allowOptimization := false }) hd
+  | setAllDisarmed disarm =>
+    dsimp only [optStep]; unfold setAllDisarmed
+    cases disarm with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte]
+      split
+      · exact hd
+      · intro had
+        have hs2ad : (if s.probe.allocated && s.probe.hashed && !kprobeDisabled s.probe then
+            armAggrKprobe .verifiedFix { s with allDisarmed := false }
+          else { s with allDisarmed := false }).allDisarmed = false := by
+          split <;> simp
+        generalize (if s.probe.allocated && s.probe.hashed && !kprobeDisabled s.probe then
+            armAggrKprobe .verifiedFix { s with allDisarmed := false }
+          else { s with allDisarmed := false }) = s2 at hs2ad had
+        cases hsib : s2.sibling with
+        | enabled b =>
+          rw [hsib] at had
+          cases b
+          · dsimp only at had
+            split at had
+            · simp only [unoptimizeKprobe_allDisarmed] at had; rw [hs2ad] at had; contradiction
+            · rw [hs2ad] at had; contradiction
+          · rw [hs2ad] at had; contradiction
+        | unregistered | disabled | cooling _ =>
+          rw [hsib] at had; rw [hs2ad] at had; contradiction
+    | true =>
+      have hwf' := setAllDisarmed_preserves_wf h true
+      by_cases had : s.allDisarmed = true
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, had]; exact hd
+      · have hadF := Bool.eq_false_iff.mpr had
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hadF]
+        intro _
+        have hsync : ∀ x, OptWellFormed (match (synchronizeRcuTasks x).sibling with
+                            | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+                            | _ => synchronizeRcuTasks x) →
+                          (match (synchronizeRcuTasks x).sibling with
+                            | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+                            | _ => synchronizeRcuTasks x).probe.optinsnReaders = .clear := by
+          intro x hwx
+          have hpeq : (match (synchronizeRcuTasks x).sibling with
+              | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+              | _ => synchronizeRcuTasks x).probe = (synchronizeRcuTasks x).probe := by
+            cases (synchronizeRcuTasks x).sibling with
+            | enabled b => cases b <;> rfl
+            | unregistered | disabled | cooling _ => rfl
+          by_cases ha : x.probe.allocated = true
+          · rw [hpeq]; unfold synchronizeRcuTasks; simp [ha]
+          · have haF := Bool.eq_false_iff.mpr ha
+            have hp := hwx.probeWF
+            unfold ProbeWF at hp
+            have ha' : (match (synchronizeRcuTasks x).sibling with
+                | .enabled true => { synchronizeRcuTasks x with sibling := .enabled false }
+                | _ => synchronizeRcuTasks x).probe.allocated = false := by
+              rw [hpeq]; unfold synchronizeRcuTasks; simp [haF]
+            simp only [ha', Bool.not_false, ↓reduceIte] at hp
+            rw [hp]; rfl
+        apply hsync
+        unfold setAllDisarmed at hwf'
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hadF] at hwf'
+        exact hwf'
+  | cpuExecProbe =>
+    dsimp only [optStep]; unfold cpuExecProbe
+    split
+    · exact hd
+    · intro had
+      have ⟨htxt, _⟩ := wf_allDisarmed_text_orig_and_not_unopt h had
+      have hopen : optinsnOpen s.probe = false := by
+        simp [optinsnOpen, htxt]
+      simp [hopen, hd had]
+  | optimizerStep =>
+    dsimp only [optStep]
+    let s0 := { s with optThread := .idle }
+    have h0 : AllDisarmedDrained s0 := hd
+    let s1 := if s0.gen0.ready then finalizeGeneration .verifiedFix s0 .g0 else s0
+    have h1 : AllDisarmedDrained s1 := by
+      dsimp only [s1]; split
+      · exact finalizeGeneration_drained .verifiedFix _ .g0 h0
+      · exact h0
+    let s2 := if s1.gen1.ready then finalizeGeneration .verifiedFix s1 .g1 else s1
+    have h2 : AllDisarmedDrained s2 := by
+      dsimp only [s2]; split
+      · exact finalizeGeneration_drained .verifiedFix _ .g1 h1
+      · exact h1
+    let s3 := (dispatchGeneration .verifiedFix s2).1
+    have h3 : AllDisarmedDrained s3 := dispatchGeneration_drained .verifiedFix s2 h2
+    change AllDisarmedDrained (if hasQueuedProbes .verifiedFix s3 && optprobeCanFire s3 then
+                                 kickOptimizer s3 else s3)
+    split
+    · exact kickOptimizer_drained h3
+    · exact h3
+  | rcuTasksComplete g =>
+    dsimp only [optStep]; unfold rcuTasksComplete
+    dsimp only
+    cases hcond : ((s.getGen g).inFlight && !(s.getGen g).ready)
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact hd
+    · simp only [↓reduceIte]
+      intro had
+      have had0 : s.allDisarmed = true := by
+        cases g <;> exact had
+      have hr := hd had0
+      clear had
+      cases g <;> dsimp only [OptSystemState.setGen]
+      · by_cases hpa : s.probe.allocated = true <;> simp [completeReader, hr, hpa]
+      · by_cases hpa : s.probe.allocated = true <;> simp [completeReader, hr, hpa]
+  | killModule =>
+    dsimp only [optStep]; unfold killModule
+    cases h1 : (!s.probe.allocated || !s.probe.hashed || s.probe.flagGone)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (s.probe.tailReaders != .clear || s.probe.optinsnReaders != .clear ||
+                  s.sibling != .unregistered)
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        split
+        · split
+          · split
+            · exact kickOptimizer_drained hd
+            · split <;> exact hd
+          · exact hd
+        · exact hd
+      · simp only [↓reduceIte]; exact hd
+    · simp only [↓reduceIte]; exact hd
+
+theorem runOptTrace_preserves_wf_and_drained {s : OptSystemState} (h : OptWellFormed s)
+    (hd : AllDisarmedDrained s) (acts : List OptAction) :
+    OptWellFormed (runOptTrace .verifiedFix s acts) ∧
+    AllDisarmedDrained (runOptTrace .verifiedFix s acts) := by
+  induction acts generalizing s with
+  | nil => exact ⟨h, hd⟩
+  | cons a rest ih =>
+    exact ih (optStep_preserves_wf h a) (optStep_preserves_allDisarmedDrained h hd a)
+
 /-- Universal safety theorem 6 (Global Disarm Invariant): Whenever `kprobes_all_disarmed`
-    is true, no non-trampoline optprobe remains on `unoptimizing_list`, kernel text is
-    strictly `.orig`, and neither `opt_pre_handler()` nor `aggr_pre_handler()` can fire. -/
+    is true (after `disarm_all_kprobes()` runs `flush_unoptimizing_kprobes()` and
+    `synchronize_rcu_tasks()`), no non-trampoline optprobe remains on `unoptimizing_list`,
+    kernel text is strictly `.orig`, no preempted task remains inside `op->optinsn.insn` /
+    `optimized_callback()` (`optinsnReaders = .clear`), and neither `opt_pre_handler()`
+    nor `aggr_pre_handler()` can ever fire. -/
 theorem verifiedFix_allDisarmed_never_armed_or_fires (acts : List OptAction) :
     let st := runOptTrace .verifiedFix OptSystemState.init acts
     st.allDisarmed = true →
     st.probe.text = .orig ∧ queuedUnopt st.probe = false ∧
+    st.probe.optinsnReaders = .clear ∧
     optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
-  intro st hdis
-  have hwf : OptWellFormed st := runOptTrace_preserves_wf init_optWellFormed acts
-  have hp := hwf.probeWF
-  unfold ProbeWF at hp
-  by_cases hall : st.probe.allocated = true
-  · simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hp
-    rcases hp with ⟨_, _, _, hrest⟩
-    have htext_and_unopt : st.probe.text = .orig ∧ queuedUnopt st.probe = false := by
-      by_cases hg : st.probe.flagGone = true
-      · simp only [hg, ↓reduceIte] at hrest
-        rcases hrest with ⟨_, htxt, _, _, _, hqg⟩
-        refine ⟨htxt, ?_⟩
-        rcases hqg with ⟨hqn, _⟩ | ⟨g, hqf, _, _⟩
-        · simp [hqn]
-        · simp [hqf]
-      · have hgF := Bool.eq_false_iff.mpr hg
-        simp only [hgF, Bool.false_eq_true, ↓reduceIte] at hrest
-        rcases hrest with ⟨_, _, hq⟩
-        unfold queueActiveWF at hq
-        cases hqq : st.probe.queue <;> rw [hqq] at hq
-        · by_cases hfo : st.probe.flagOptimized = true
-          · simp only [hfo, ↓reduceIte] at hq
-            rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.1)
-          · have hfoF := Bool.eq_false_iff.mpr hfo
-            simp only [hfoF, Bool.false_eq_true, ↓reduceIte, hdis, Bool.or_true] at hq
-            exact ⟨hq.2, by simp [hqq]⟩
-        · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.2.1)
-        · rw [hdis] at hq; exact False.elim (Bool.noConfusion hq.2.2.2.2.1)
-        · simp only [hdis, Bool.or_true] at hq
-          exact ⟨hq.2.2.2.1, by simp [hqq]⟩
-        · exact ⟨hq.2.2.2.2.1, by simp [hqq]⟩
-    rcases htext_and_unopt with ⟨htxt, hun⟩
-    refine ⟨htxt, hun, ?_, ?_⟩
-    · simp [optPreHandlerFires, htxt]
-    · simp [aggrPreHandlerFires, htxt]
-  · have hallF := Bool.eq_false_iff.mpr hall
-    simp only [hallF, Bool.not_false, ↓reduceIte] at hp
-    simp [hp, AggrProbe.unallocated, optPreHandlerFires, aggrPreHandlerFires]
+  dsimp only
+  intro hdis
+  have ⟨hwf, hdr⟩ := runOptTrace_preserves_wf_and_drained init_optWellFormed init_allDisarmedDrained acts
+  have ⟨htxt, hun⟩ := wf_allDisarmed_text_orig_and_not_unopt hwf hdis
+  have hclr := hdr hdis
+  refine ⟨htxt, hun, hclr, ?_, ?_⟩
+  · simp [optPreHandlerFires, htxt, hclr]
+  · simp [aggrPreHandlerFires, htxt]
 
 end Kprobes

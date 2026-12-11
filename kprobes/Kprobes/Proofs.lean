@@ -315,6 +315,36 @@ theorem currentHead_v4_register_aggr_unopt_while_all_disarmed_safe :
     optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
   decide
 
+/-- v5 Patch 3/5 (`261a8bdd47ca`): even when a task was preempted inside
+    `op->optinsn.insn` / `optimized_callback()` before `disarm_all_kprobes()`,
+    `synchronize_rcu_tasks()` under `kprobe_mutex` drains it before
+    `enable_kprobe()` can clear `KPROBE_FLAG_DISABLED`. -/
+def trace_v5_cooling_preempted_reader_enable_while_all_disarmed : List OptAction :=
+  [ .registerChild .c0 false false true
+  , .optimizerStep
+  , .rcuTasksComplete .g0
+  , .optimizerStep
+  , .cpuExecProbe
+  , .disableChild .c0
+  , .setAllDisarmed true
+  , .enableChild .c0
+  ]
+
+theorem preFixes_has_cooling_preempted_reader_fires_while_all_disarmed :
+    let st := runOptTrace .preFixes OptSystemState.init
+                trace_v5_cooling_preempted_reader_enable_while_all_disarmed
+    st.allDisarmed = true ∧ st.probe.optinsnReaders = .active := by
+  decide
+
+theorem currentHead_v5_drains_preempted_optinsn_readers_on_disarm_all :
+    let st := runOptTrace .currentHead OptSystemState.init
+                trace_v5_cooling_preempted_reader_enable_while_all_disarmed
+    st.allDisarmed = true ∧ st.probe.flagDisabled = false ∧
+    st.probe.text = .orig ∧ queuedUnopt st.probe = false ∧
+    st.probe.optinsnReaders = .clear ∧
+    optPreHandlerFires st = false ∧ aggrPreHandlerFires st = false := by
+  decide
+
 /-- v3/v4 Patch 2/5 (`6fce66c65ac5`): reusing an unused `unoptimizing_list`
     aggregator with a disabled probe that has `post_handler` forcibly unoptimizes
     and disarms it onto `cooling_list` instead of leaving a live jump behind. -/

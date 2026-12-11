@@ -822,6 +822,20 @@ def flushUnoptimizingKprobes (v : ModelVersion) (s : OptSystemState) : OptSystem
   else
     s
 
+/-- Models `synchronize_rcu_tasks()` draining all preempted tasks inside
+    `op->optinsn.insn` / `optimized_callback()` and tail regions (as well as
+    `synchronize_rcu()` draining non-preemptible breakpoint handlers) after
+    text patching has removed live jumps and breakpoints. -/
+def synchronizeRcuTasks (s : OptSystemState) : OptSystemState :=
+  if s.probe.allocated then
+    { s with
+        probe :=
+          { s.probe with
+              tailReaders := .clear
+              optinsnReaders := .clear } }
+  else
+    s
+
 /-- `arm_all_kprobes()` / `disarm_all_kprobes()` (`kernel/kprobes.c:3353`). -/
 def setAllDisarmed (v : ModelVersion) (s : OptSystemState) (disarm : Bool) : OptSystemState :=
   if !disarm then
@@ -858,20 +872,24 @@ def setAllDisarmed (v : ModelVersion) (s : OptSystemState) (disarm : Bool) : Opt
           s1
       let s2b :=
         match v with
-        | .currentHead => flushUnoptimizingKprobes v s2
-        | .preFixes | .verifiedFix => s2
+        | .currentHead => synchronizeRcuTasks (flushUnoptimizingKprobes v s2)
+        | .verifiedFix => synchronizeRcuTasks s2
+        | .preFixes => s2
       match s2b.sibling with
       | .enabled true => { s2b with sibling := .enabled false }
       | _ => s2b
 
-/-- Models `optimized_callback()` -> `opt_pre_handler()` firing condition
-    (`arch/x86/kernel/kprobes/opt.c`, `kernel/kprobes.c:432`).
-    In v4 Patch 3/5 (`8c423b8eadd1`), `opt_pre_handler()` stays completely
-    unmodified (zero hot-path overhead); safety is guaranteed because
-    `disarm_all_kprobes()` flushes `cur->unoptimizing_list` before releasing
-    `kprobe_mutex`. -/
+/-- Models whether `optimized_callback()` -> `opt_pre_handler()` can invoke a
+    child handler — either via a live `JMP.d32` in text OR via a task previously
+    preempted inside `op->optinsn.insn` / `optimized_callback()`
+    (`optinsnReaders != .clear`) resuming once `!kprobeDisabled`.
+    In v5 Patch 3/5 (`261a8bdd47ca`), `opt_pre_handler()` stays completely
+    unmodified; safety is guaranteed because `disarm_all_kprobes()` calls both
+    `flush_unoptimizing_kprobes()` and `synchronize_rcu_tasks()` before
+    releasing `kprobe_mutex`. -/
 def optPreHandlerFires (s : OptSystemState) : Bool :=
-  s.probe.allocated && s.probe.text == .jmp32 && !kprobeDisabled s.probe
+  s.probe.allocated && !kprobeDisabled s.probe &&
+    (s.probe.text == .jmp32 || s.probe.optinsnReaders != .clear)
 
 /-- Models `kprobe_int3_handler()` -> `aggr_pre_handler()` firing condition
     (`kernel/kprobes.c:1629`). -/

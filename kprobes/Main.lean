@@ -74,8 +74,10 @@ def checkOptViolations (s : OptSystemState) : List String := Id.run do
         errs := errs ++ [s!"AGGR_DISABLED_MISMATCH: ap.flagDisabled={p.flagDisabled} childrenAllDisabled={aggrChildrenDisabled p}"]
     if s.allDisarmed && (p.text != .orig || queuedUnopt p) then
       errs := errs ++ [s!"ALL_DISARMED_STILL_ARMED: allDisarmed=true but text={reprStr p.text} queue={reprStr p.queue}"]
+    if s.allDisarmed && p.optinsnReaders != .clear then
+      errs := errs ++ [s!"ALL_DISARMED_OPTINSN_READER: allDisarmed=true but optinsnReaders={reprStr p.optinsnReaders}"]
     if s.allDisarmed && (optPreHandlerFires s || aggrPreHandlerFires s) then
-      errs := errs ++ [s!"ALL_DISARMED_HANDLER_FIRES: allDisarmed=true but handler fires (text={reprStr p.text})"]
+      errs := errs ++ [s!"ALL_DISARMED_HANDLER_FIRES: allDisarmed=true but handler fires (text={reprStr p.text} optinsnReaders={reprStr p.optinsnReaders})"]
     if kprobeDisabled p && !queuedUnopt p && p.text != .orig then
       errs := errs ++ [s!"DISABLED_STILL_ARMED: kprobeDisabled=true but text={reprStr p.text} queue={reprStr p.queue}"]
   errs
