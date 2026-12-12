@@ -47,7 +47,7 @@ instance : Inhabited OptAction where
   default := .optimizerStep
 
 /-- Check named safety & structural invariants on a reachable `OptSystemState`. -/
-def checkOptViolations (s : OptSystemState) : List String := Id.run do
+def checkOptViolations (v : ModelVersion) (s : OptSystemState) : List String := Id.run do
   let mut errs : List String := []
   let p := s.probe
   if s.optinsnUafFault then
@@ -74,10 +74,10 @@ def checkOptViolations (s : OptSystemState) : List String := Id.run do
         errs := errs ++ [s!"AGGR_DISABLED_MISMATCH: ap.flagDisabled={p.flagDisabled} childrenAllDisabled={aggrChildrenDisabled p}"]
     if s.allDisarmed && (p.text != .orig || queuedUnopt p) then
       errs := errs ++ [s!"ALL_DISARMED_STILL_ARMED: allDisarmed=true but text={reprStr p.text} queue={reprStr p.queue}"]
-    if s.allDisarmed && p.optinsnReaders != .clear then
-      errs := errs ++ [s!"ALL_DISARMED_OPTINSN_READER: allDisarmed=true but optinsnReaders={reprStr p.optinsnReaders}"]
-    if s.allDisarmed && (optPreHandlerFires s || aggrPreHandlerFires s) then
-      errs := errs ++ [s!"ALL_DISARMED_HANDLER_FIRES: allDisarmed=true but handler fires (text={reprStr p.text} optinsnReaders={reprStr p.optinsnReaders})"]
+    if s.allDisarmed && !optimizerBusy v s && p.optinsnReaders != .clear then
+      errs := errs ++ [s!"ALL_DISARMED_OPTINSN_READER: allDisarmed=true (drained) but optinsnReaders={reprStr p.optinsnReaders}"]
+    if s.allDisarmed && !optimizerBusy v s && (optPreHandlerFires s || aggrPreHandlerFires s) then
+      errs := errs ++ [s!"ALL_DISARMED_HANDLER_FIRES: allDisarmed=true (drained) but handler fires (text={reprStr p.text} optinsnReaders={reprStr p.optinsnReaders})"]
     if kprobeDisabled p && !queuedUnopt p && p.text != .orig then
       errs := errs ++ [s!"DISABLED_STILL_ARMED: kprobeDisabled=true but text={reprStr p.text} queue={reprStr p.queue}"]
   errs
@@ -119,7 +119,7 @@ def runOptBFS (v : ModelVersion) (maxStates : Nat) : OptBFSResult := Id.run do
         let newIdx := queue.size
         queue := queue.push nxt
         parents := parents.push (some (curIdx, act))
-        let errs := checkOptViolations nxt
+        let errs := checkOptViolations v nxt
         for e in errs do
           let tag := (e.splitOn ":").headD e
           if !seenKinds.contains tag then

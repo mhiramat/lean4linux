@@ -357,6 +357,11 @@ def hasQueuedProbes (v : ModelVersion) (s : OptSystemState) : Bool :=
 def optprobeCanFire (s : OptSystemState) : Bool :=
   !s.gen0.active && !s.gen1.active
 
+/-- `optprobe_optimizer_busy()` (`kernel/kprobes.c`): true while any probe is
+    queued in `curGen` or any generation is in-flight/ready waiting for Tasks RCU. -/
+def optimizerBusy (v : ModelVersion) (s : OptSystemState) : Bool :=
+  hasQueuedProbes v s || s.gen0.active || s.gen1.active
+
 /-- `do_unoptimize_kprobes()` for generation `g` (`kernel/kprobes.c:606`). -/
 def doUnoptimizeGen (v : ModelVersion) (s : OptSystemState) (g : GenId) : OptSystemState :=
   if s.probe.queue == .unoptimizing g then
@@ -500,7 +505,11 @@ def rcuTasksComplete (s : OptSystemState) (g : GenId) : OptSystemState :=
 /-- `register_kprobe()` / `register_aggr_kprobe()` for a child probe at `addr`. -/
 def registerChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId)
     (disabled : Bool) (hasPost : Bool) (canOpt : Bool) : OptSystemState :=
-  if (s.probe.getChild cid).isSome then
+  if v == .currentHead && s.allDisarmed && optimizerBusy v s then
+    -- v6 Patch 3/5: `__register_kprobe()` waits in `wait_for_kprobe_optimizer_locked()`
+    -- while globally disarmed until pending optprobe Tasks RCU GPs complete.
+    s
+  else if (s.probe.getChild cid).isSome then
     -- Re-registration rejected by `check_kprobe_rereg()`
     s
   else if !s.probe.allocated then
@@ -648,9 +657,13 @@ def disableChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId) : OptSy
         else
           s1
 
-/-- `enable_kprobe(kp)` (`kernel/kprobes.c:2775`). -/
+/-- `enable_kprobe(kp)` (`kernel/kprobes.c:2891`). -/
 def enableChild (v : ModelVersion) (s : OptSystemState) (cid : ChildId) : OptSystemState :=
-  if !s.probe.allocated || !s.probe.hashed || s.probe.flagGone then
+  if v == .currentHead && s.allDisarmed && optimizerBusy v s then
+    -- v6 Patch 3/5: `enable_kprobe()` waits in `wait_for_kprobe_optimizer_locked()`
+    -- while globally disarmed until pending optprobe Tasks RCU GPs complete.
+    s
+  else if !s.probe.allocated || !s.probe.hashed || s.probe.flagGone then
     s
   else
     match s.probe.getChild cid with
@@ -836,10 +849,11 @@ def synchronizeRcuTasks (s : OptSystemState) : OptSystemState :=
   else
     s
 
-/-- `arm_all_kprobes()` / `disarm_all_kprobes()` (`kernel/kprobes.c:3353`). -/
+/-- `arm_all_kprobes()` / `disarm_all_kprobes()` (`kernel/kprobes.c:3367`). -/
 def setAllDisarmed (v : ModelVersion) (s : OptSystemState) (disarm : Bool) : OptSystemState :=
   if !disarm then
-    if !s.allDisarmed then
+    if !s.allDisarmed || (v == .currentHead && optimizerBusy v s) then
+      -- Already armed, or serialized behind `disarm_all_kprobes()` via `kprobes_enabled_mutex`.
       s
     else
       let s1 := { s with allDisarmed := false }
@@ -872,7 +886,11 @@ def setAllDisarmed (v : ModelVersion) (s : OptSystemState) (disarm : Bool) : Opt
           s1
       let s2b :=
         match v with
-        | .currentHead => synchronizeRcuTasks (flushUnoptimizingKprobes v s2)
+        | .currentHead =>
+          -- v6 Patch 3/5: flush `cur->unoptimizing_list` + `synchronize_rcu()`,
+          -- then asynchronously drain optprobe Tasks RCU GPs via
+          -- `wait_for_kprobe_optimizer_locked()` with `kprobe_mutex` dropped.
+          flushUnoptimizingKprobes v s2
         | .verifiedFix => synchronizeRcuTasks s2
         | .preFixes => s2
       match s2b.sibling with

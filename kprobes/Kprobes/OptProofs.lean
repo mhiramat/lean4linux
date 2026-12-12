@@ -5310,6 +5310,8 @@ theorem optStep_preserves_allDisarmedDrained {s : OptSystemState} (h : OptWellFo
           · simp only [hopt, ↓reduceIte]; exact hs2
   | enableChild cid =>
     dsimp only [optStep]; unfold enableChild
+    have hneq : (ModelVersion.verifiedFix == ModelVersion.currentHead) = false := rfl
+    simp only [hneq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     by_cases hguard : (!s.probe.allocated || !s.probe.hashed || s.probe.flagGone) = true
     · rw [if_pos hguard]; exact hd
     · rw [if_neg hguard]
